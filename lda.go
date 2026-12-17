@@ -7,8 +7,9 @@ import (
 	"sync"
 	"time"
 
+	"math/rand"
+
 	"github.com/e-gun/sparse"
-	"golang.org/x/exp/rand"
 	"gonum.org/v1/gonum/mat"
 )
 
@@ -66,127 +67,32 @@ func (l *ldaMiniBatch) reset() {
 // This transformer uses a parallel implemention of the
 // SCVB0 (Stochastic Collapsed Variational Bayes) Algorithm (https://arxiv.org/pdf/1305.2452.pdf)
 // by Jimmy Foulds with optional `clumping` optimisations.
-type ORIGINALLatentDirichletAllocation struct {
-	// Iterations is the maximum number of training iterations
-	Iterations int
-
-	// PerplexityTolerance is the tolerance of perplexity below which the Fit method will stop iterating
-	// and complete.  If the evaluated perplexity is is below the tolerance, fitting will terminate successfully
-	// without necessarily completing all of the configured number of training iterations.
-	PerplexityTolerance float64
-
-	// PerplexityEvaluationFrquency is the frequency with which to test Perplexity against PerplexityTolerance inside
-	// Fit.  A value <= 0 will not evaluate Perplexity at all and simply iterate for `Iterations` iterations.
+type LatentDirichletAllocation struct {
+	// e-gun added this...
+	Ctx                           context.Context
+	Iterations                    int
+	PerplexityTolerance           float64
 	PerplexityEvaluationFrequency int
-
-	// BatchSize is the size of mini batches used during training
-	BatchSize int
-
-	// K is the number of topics
-	K int
-
-	// NumBurnInPasses is the number of `burn-in` passes across the documents in the
-	// training data to learn the document statistics before we start collecting topic statistics.
-	BurnInPasses int
-
-	// TransformationPasses is the number of passes to transform new documents given a previously
-	// fitted topic model
-	TransformationPasses int
-
-	// MeanChangeTolerance is the tolerance of change to Theta between burn in passes.
-	// If the level of change between passes is below the tolerance, the burn in will complete
-	// without necessarily completing the configured number of passes.
-	MeanChangeTolerance float64
-
-	// ChangeEvaluationFrequency is the frequency with which to test Perplexity against
-	// MeanChangeTolerance during burn-in and transformation.  A value <= 0 will not evaluate
-	// the mean change at all and simply iterate for `BurnInPasses` iterations.
-	ChangeEvaluationFrequency int
-
-	// Alpha is the prior of theta (the documents over topics distribution)
-	Alpha float64
-
-	// Eta is the prior of phi (the topics over words distribution)
-	Eta float64
-
-	// RhoPhi is the learning rate for phi (the topics over words distribution)
-	RhoPhi LearningSchedule
-
-	// RhoTheta is the learning rate for theta (the documents over topics distribution)
-	RhoTheta LearningSchedule
-
-	rhoPhiT   float64
-	rhoThetaT float64
-
-	wordsInCorpus float64
-	w, d          int
-
-	// Rnd is the random number generator used to generate the initial distributions
-	// for nTheta (the document over topic distribution), nPhi (the topic over word
-	// distribution) and nZ (the topic assignments).
-	Rnd *rand.Rand
-
-	// mutexes for updating global topic statistics
-	phiMutex sync.Mutex
-	zMutex   sync.Mutex
-
-	// Processes is the degree of parallelisation, or more specifically, the number of
-	// concurrent go routines to use during fitting.
-	Processes int
-
-	// nPhi is the topics over words distribution
-	nPhi []float64
-
-	// nZ is the topic assignments
-	nZ []float64
-}
-
-// NewLatentDirichletAllocation returns a new LatentDirichletAllocation type initialised
-// with default values for k topics.
-func ORIGINALNewLatentDirichletAllocation(k int) *LatentDirichletAllocation {
-	// TODO:
-	// - Add FitPartial (and FitPartialTransform?) methods
-	// - refactor word counting
-	// - rename and check rhoTheta_t and rhoPhi_t
-	// - Check visibilitiy of member variables
-	// - Try parallelising:
-	// 		- minibatches
-	// 		- individual docs within minibatches
-	// 		- M step
-	//		- other areas
-	// - investigate whetehr can combine/consolidate fitMiniBatch and burnIn
-	// - Check whether nPhi could be sparse
-	// - Add persistence methods
-
-	l := LatentDirichletAllocation{
-		Iterations:                    1000,
-		PerplexityTolerance:           1e-2,
-		PerplexityEvaluationFrequency: 30,
-		BatchSize:                     100,
-		K:                             k,
-		BurnInPasses:                  1,
-		TransformationPasses:          500,
-		MeanChangeTolerance:           1e-5,
-		ChangeEvaluationFrequency:     30,
-		Alpha:                         0.1,
-		Eta:                           0.01,
-		RhoPhi: LearningSchedule{
-			S:     10,
-			Tau:   1000,
-			Kappa: 0.9,
-		},
-		RhoTheta: LearningSchedule{
-			S:     1,
-			Tau:   10,
-			Kappa: 0.9,
-		},
-		rhoPhiT:   1,
-		rhoThetaT: 1,
-		Rnd:       rand.New(rand.NewSource(uint64(time.Now().UnixNano()))),
-		Processes: runtime.GOMAXPROCS(0),
-	}
-
-	return &l
+	BatchSize                     int
+	K                             int
+	BurnInPasses                  int
+	TransformationPasses          int
+	MeanChangeTolerance           float64
+	ChangeEvaluationFrequency     int
+	Alpha                         float64
+	Eta                           float64
+	RhoPhi                        LearningSchedule
+	RhoTheta                      LearningSchedule
+	rhoPhiT                       float64
+	rhoThetaT                     float64
+	wordsInCorpus                 float64
+	w, d                          int
+	Rnd                           *rand.Rand
+	phiMutex                      sync.Mutex
+	zMutex                        sync.Mutex
+	Processes                     int
+	nPhi                          []float64
+	nZ                            []float64
 }
 
 // init initialises model for fitting allocating memory for distributions and
@@ -264,13 +170,13 @@ func (l *LatentDirichletAllocation) burnInDoc(j int, iterations int, m mat.Matri
 // fitMiniBatch fits a proportion of the matrix as specified by miniBatch.  The
 // algorithm is stochastic and so estimates across the minibatch and then applies those
 // estimates to the global statistics.
-func (l *LatentDirichletAllocation) fitMiniBatch(miniBatch *ldaMiniBatch, wc []float64, nTheta []float64, m mat.Matrix) {
+func (l *LatentDirichletAllocation) fitMiniBatch(miniBatch *ldaMiniBatch, wc []float64, nTheta []float64, m mat.Matrix, rhoPhi float64) {
 	var rhoTheta float64
 	batchSize := miniBatch.end - miniBatch.start
 	var phiInd, thetaInd int
 
 	for j := miniBatch.start; j < miniBatch.end; j++ {
-		if l.Ctx.Err() != nil {
+		if l.Ctx != nil && l.Ctx.Err() != nil {
 			// fmt.Println("fitMiniBatch context canceled")
 			return
 		}
@@ -302,8 +208,6 @@ func (l *LatentDirichletAllocation) fitMiniBatch(miniBatch *ldaMiniBatch, wc []f
 			}
 		})
 	}
-	rhoPhi := l.RhoPhi.Calc(l.rhoPhiT)
-	l.rhoPhiT++
 
 	// Eqn. 7.
 	l.phiMutex.Lock()
@@ -505,11 +409,14 @@ func (l *LatentDirichletAllocation) FitTransform(m mat.Matrix) (mat.Matrix, erro
 	var prevPerplexity float64
 
 	for it := 0; it < l.Iterations; it++ {
-		if l.Ctx.Err() != nil {
+		if l.Ctx != nil && l.Ctx.Err() != nil {
 			// fmt.Println("FitTransform context canceled")
 			return mat.NewDense(1, 1, nil), l.Ctx.Err()
 		}
 		l.rhoThetaT++
+
+		rhoPhi := l.RhoPhi.Calc(l.rhoPhiT)
+		l.rhoPhiT++
 
 		mb := make(chan int)
 		var wg sync.WaitGroup
@@ -526,7 +433,7 @@ func (l *LatentDirichletAllocation) FitTransform(m mat.Matrix) (mat.Matrix, erro
 					} else {
 						miniBatch.end = c
 					}
-					l.fitMiniBatch(miniBatch, wc, nTheta, m)
+					l.fitMiniBatch(miniBatch, wc, nTheta, m, rhoPhi)
 				}
 			}(miniBatches[process])
 		}
@@ -550,10 +457,6 @@ func (l *LatentDirichletAllocation) FitTransform(m mat.Matrix) (mat.Matrix, erro
 	}
 	return mat.DenseCopyOf(mat.NewDense(c, l.K, l.normaliseTheta(nTheta, thetaProb)).T()), nil
 }
-
-//
-// modified
-//
 
 // NewLatentDirichletAllocation returns a new LatentDirichletAllocation type initialised
 // with default values for k topics.
@@ -596,37 +499,9 @@ func NewLatentDirichletAllocation(k int) *LatentDirichletAllocation {
 		},
 		rhoPhiT:   1,
 		rhoThetaT: 1,
-		Rnd:       rand.New(rand.NewSource(uint64(time.Now().UnixNano()))),
+		Rnd:       rand.New(rand.NewSource(int64(uint64(time.Now().UnixNano())))),
 		Processes: runtime.GOMAXPROCS(0),
 	}
 
 	return &l
-}
-
-type LatentDirichletAllocation struct {
-	// e-gun added this...
-	Ctx                           context.Context
-	Iterations                    int
-	PerplexityTolerance           float64
-	PerplexityEvaluationFrequency int
-	BatchSize                     int
-	K                             int
-	BurnInPasses                  int
-	TransformationPasses          int
-	MeanChangeTolerance           float64
-	ChangeEvaluationFrequency     int
-	Alpha                         float64
-	Eta                           float64
-	RhoPhi                        LearningSchedule
-	RhoTheta                      LearningSchedule
-	rhoPhiT                       float64
-	rhoThetaT                     float64
-	wordsInCorpus                 float64
-	w, d                          int
-	Rnd                           *rand.Rand
-	phiMutex                      sync.Mutex
-	zMutex                        sync.Mutex
-	Processes                     int
-	nPhi                          []float64
-	nZ                            []float64
 }

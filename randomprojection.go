@@ -4,7 +4,7 @@ import (
 	"math"
 	"time"
 
-	"golang.org/x/exp/rand"
+	"math/rand"
 
 	"github.com/e-gun/sparse"
 	"gonum.org/v1/gonum/mat"
@@ -351,7 +351,7 @@ func (r *RandomIndexing) contextualise(m mat.Matrix, vectors mat.Matrix) mat.Mat
 // nil then a new random number generator will be created and used.
 func CreateRandomProjectionTransform(newDims, origDims int, density float64, rnd *rand.Rand) mat.Matrix {
 	if rnd == nil {
-		rnd = rand.New(rand.NewSource(uint64(time.Now().UnixNano())))
+		rnd = rand.New(rand.NewSource(int64(uint64(time.Now().UnixNano()))))
 	}
 	// TODO Possibly return a mat.Dense instead of sparse.CSR if
 	// density == 1

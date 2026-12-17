@@ -73,7 +73,8 @@ func (t *TruncatedSVD) FitTransform(m mat.Matrix) (mat.Matrix, error) {
 	uk := u.Slice(0, r, 0, min)
 	vk := v.Slice(0, c, 0, min)
 
-	t.Components = uk.(*mat.Dense)
+	// Copy the truncated slice to avoid keeping the full SVD backing array alive.
+	t.Components = mat.DenseCopyOf(uk)
 
 	// multiply Sigma by transpose of V.  As sigma is a symmetrical (square) diagonal matrix it is
 	// more efficient to simply multiply each element from the array of diagonal values with each
