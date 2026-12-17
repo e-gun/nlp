@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"math/rand"
+	"golang.org/x/exp/rand"
 
 	"github.com/e-gun/sparse"
 	"gonum.org/v1/gonum/mat"
@@ -499,7 +499,7 @@ func NewLatentDirichletAllocation(k int) *LatentDirichletAllocation {
 		},
 		rhoPhiT:   1,
 		rhoThetaT: 1,
-		Rnd:       rand.New(rand.NewSource(int64(uint64(time.Now().UnixNano())))),
+		Rnd:       rand.New(rand.NewSource(uint64(time.Now().UnixNano()))),
 		Processes: runtime.GOMAXPROCS(0),
 	}
 

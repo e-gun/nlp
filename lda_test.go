@@ -5,7 +5,7 @@ import (
 	"math"
 	"testing"
 
-	"math/rand"
+	"golang.org/x/exp/rand"
 
 	"github.com/e-gun/nlp"
 	"gonum.org/v1/gonum/mat"

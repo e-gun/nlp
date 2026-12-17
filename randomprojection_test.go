@@ -6,8 +6,8 @@ import (
 
 	"github.com/e-gun/nlp/measures/pairwise"
 	"github.com/e-gun/sparse"
+	"golang.org/x/exp/rand"
 	"gonum.org/v1/gonum/mat"
-	"math/rand"
 )
 
 func TestSignRandomProjection(t *testing.T) {

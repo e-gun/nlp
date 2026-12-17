@@ -3,6 +3,7 @@ package nlp
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	radix "github.com/armon/go-radix"
 	"github.com/e-gun/sparse"
@@ -19,13 +20,17 @@ type lshTable map[uint64]lshTableBucket
 
 // remove removes the specified item from the LSH table
 func (t lshTable) remove(id interface{}) {
-	for key, bucketContents := range t {
-		for j, indexedID := range bucketContents {
+	for key, old := range t {
+		for j, indexedID := range old {
 			if id == indexedID {
-				bucketContents[j] = bucketContents[len(bucketContents)-1]
-				t[key] = bucketContents[:len(bucketContents)-1]
-				if len(t[key]) == 0 {
+				n := len(old) - 1
+				if n == 0 {
 					delete(t, key)
+				} else {
+					bucketContents := make(lshTableBucket, n)
+					copy(bucketContents[:j], old[:j])
+					copy(bucketContents[j:], old[j+1:])
+					t[key] = bucketContents
 				}
 				return
 			}
@@ -45,6 +50,7 @@ func (t lshTable) remove(id interface{}) {
 // pp. 518–529, 1999.
 // http://www.cs.princeton.edu/courses/archive/spring13/cos598C/Gionis.pdf%5Cnhttp://portal.acm.org/citation.cfm?id=671516
 type ClassicLSH struct {
+	mu               sync.RWMutex
 	numHashtables    int
 	numHashfunctions int
 	reqLen           int
@@ -74,9 +80,12 @@ func NewClassicLSH(functions, tables int) *ClassicLSH {
 // The method panics if the signature is not the same length as tables * functions.
 func (l *ClassicLSH) Put(id interface{}, signature *sparse.BinaryVec) {
 	keys := l.hashKeysForSignature(signature)
+
+	l.mu.Lock()
 	for i := range l.hashTables {
 		l.hashTables[i][keys[i]] = append(l.hashTables[i][keys[i]], id)
 	}
+	l.mu.Unlock()
 }
 
 // GetCandidates returns the IDs of candidate nearest neighbours.  It is up to
@@ -87,6 +96,7 @@ func (l *ClassicLSH) Put(id interface{}, signature *sparse.BinaryVec) {
 func (l *ClassicLSH) GetCandidates(query *sparse.BinaryVec, k int) []interface{} {
 	keys := l.hashKeysForSignature(query)
 
+	l.mu.RLock()
 	seen := make(map[interface{}]struct{})
 	for i, table := range l.hashTables {
 		if bucketEntries, exist := table[keys[i]]; exist {
@@ -95,6 +105,7 @@ func (l *ClassicLSH) GetCandidates(query *sparse.BinaryVec, k int) []interface{}
 			}
 		}
 	}
+	l.mu.RUnlock()
 
 	// Collect results
 	ids := make([]interface{}, len(seen))
@@ -109,9 +120,11 @@ func (l *ClassicLSH) GetCandidates(query *sparse.BinaryVec, k int) []interface{}
 
 // Remove removes the specified item from the LSH index
 func (l *ClassicLSH) Remove(id interface{}) {
+	l.mu.Lock()
 	for _, table := range l.hashTables {
 		table.remove(id)
 	}
+	l.mu.Unlock()
 }
 
 // hashKeysForSignature chunks the hash into a number of smaller hash codes (one per
@@ -152,9 +165,10 @@ func (l *ClassicLSH) hashKeysForSignature(signature *sparse.BinaryVec) []uint64 
 // based on the work of M. Bawa et al.
 //
 // M. Bawa, T. Condie, and P. Ganesan, “LSH forest: self-tuning indexes for
-// similarity search,” Proc. 14th Int. Conf. World Wide Web - WWW ’05, p. 651, 2005.
+// similarity search,” Proc. 14th Int. Conf. World Wide Web - WWW '05, p. 651, 2005.
 // http://dl.acm.org/citation.cfm?id=1060745.1060840
 type LSHForest struct {
+	mu               sync.RWMutex
 	trees            []*radix.Tree
 	numHashfunctions int
 	reqLen           int
@@ -177,6 +191,8 @@ func NewLSHForest(functions int, tables int) *LSHForest {
 // Put stores the specified LSH signature and associated ID in the LSH index
 func (l *LSHForest) Put(id interface{}, signature *sparse.BinaryVec) {
 	keys := l.hashKeysForSignature(signature)
+
+	l.mu.Lock()
 	for i, tree := range l.trees {
 		//bucket, _ := tree.Get(keys[i])
 		bucket, ok := tree.Get(keys[i])
@@ -185,6 +201,7 @@ func (l *LSHForest) Put(id interface{}, signature *sparse.BinaryVec) {
 		}
 		tree.Insert(keys[i], append(bucket.([]interface{}), id))
 	}
+	l.mu.Unlock()
 }
 
 // GetCandidates returns the IDs of candidate nearest neighbours.  It is up to
@@ -197,6 +214,7 @@ func (l *LSHForest) GetCandidates(query *sparse.BinaryVec, k int) []interface{} 
 	m := k
 	seen := make(map[interface{}]struct{})
 
+	l.mu.RLock()
 	for i, tree := range l.trees {
 		if bucketEntries, exist := tree.Get(keys[i]); exist {
 			for _, id := range bucketEntries.([]interface{}) {
@@ -227,6 +245,7 @@ func (l *LSHForest) GetCandidates(query *sparse.BinaryVec, k int) []interface{} 
 		}
 		x--
 	}
+	l.mu.RUnlock()
 
 	// Collect results
 	candidates := make([]interface{}, len(seen))
@@ -241,16 +260,19 @@ func (l *LSHForest) GetCandidates(query *sparse.BinaryVec, k int) []interface{} 
 
 // Remove removes the specified item from the LSH index
 func (l *LSHForest) Remove(id interface{}) {
+	l.mu.Lock()
 	for _, tree := range l.trees {
 		tree.Walk(func(s string, v interface{}) bool {
-			bucketContents := v.([]interface{})
-			for i, indexedID := range bucketContents {
+			old := v.([]interface{})
+			for i, indexedID := range old {
 				if id == indexedID {
-					bucketContents[i] = bucketContents[len(bucketContents)-1]
-					bucketContents = bucketContents[:len(bucketContents)-1]
-					if len(bucketContents) == 0 {
+					n := len(old) - 1
+					if n == 0 {
 						tree.Delete(s)
 					} else {
+						bucketContents := make([]interface{}, n)
+						copy(bucketContents[:i], old[:i])
+						copy(bucketContents[i:], old[i+1:])
 						tree.Insert(s, bucketContents)
 					}
 					return true
@@ -259,6 +281,7 @@ func (l *LSHForest) Remove(id interface{}) {
 			return false
 		})
 	}
+	l.mu.Unlock()
 }
 
 // hashKeysForSignature chunks the hash into a number of smaller hash codes (one per
